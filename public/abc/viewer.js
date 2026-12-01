@@ -3616,7 +3616,7 @@
     if (!btn || !paper) return;
     const pane = paper.parentElement;
     if (!pane) return;
-    // The transport group (play / repeat / print / expand). Kept visible in
+    // The transport group (play / repeat / harmony / expand). Kept visible in
     // fullscreen by floating it as a fixed toolbar over the music.
     const controls = document.getElementById('tuneQuickControls');
 
