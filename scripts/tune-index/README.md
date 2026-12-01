@@ -42,8 +42,14 @@ indexed; the workflow does not run discovery. Don't re-enable it. To refresh or 
 JC material, recover it from the Wayback Machine into the `stewing-co/jambuddy-abc`
 mirror (`scripts/mirror_wayback.py` there) and index it from GitHub instead.
 
-Note that index records still link to trillian.mit.edu, so Android imports of JC tunes
-download from that server one file at a time when a user opens a tune.
+JC files that have a copy in the mirror are re-indexed from it and linked on
+`raw.githubusercontent.com`, so the app downloads them from GitHub. The workflow
+sparse-checks out `stewing-co/jambuddy-abc` (`sources/jc`) and passes it as
+`JC_MIRROR_DIR`; locally the build looks for `../jambuddy-abc/sources/jc`. Tune IDs are
+computed from the original JC URL, so they stay stable when a file moves to the mirror.
+Files not yet mirrored keep their frozen records, which still link to trillian.mit.edu:
+recovering more of them from the Wayback Machine moves more traffic off JC's server
+on the next weekly run, with no other changes needed.
 
 Other sources use three workers, paced request starts, retries for transient errors,
 and a six-day local HTTP cache.

@@ -4,6 +4,7 @@ import concurrent.futures
 import threading
 import hashlib
 import json
+import os
 import re
 import time
 import urllib.error
@@ -21,6 +22,11 @@ LAST_FETCH = 0.0
 # Hosts this job never contacts. JC's archive is a one-person server; its records are frozen
 # from the last successful crawl (see README) rather than re-downloaded every week.
 BLOCKED_HOSTS = {'trillian.mit.edu'}
+# JC files recovered from the Wayback Machine into stewing-co/jambuddy-abc. Mirrored files are
+# indexed from a local checkout of that repo and linked on GitHub, so app imports don't touch JC.
+JC_PREFIX = 'https://trillian.mit.edu/~jc/music/book/'
+JC_MIRROR_RAW = 'https://raw.githubusercontent.com/stewing-co/jambuddy-abc/main/sources/jc/'
+JC_MIRROR_DIR = Path(os.environ.get('JC_MIRROR_DIR', ROOT.parent / 'jambuddy-abc/sources/jc'))
 # HTTP statuses that mean the file is gone, not temporarily unavailable.
 GONE = {403, 404, 410}
 
@@ -96,7 +102,7 @@ def part_titles(part):
     return [value for value in fields(part, 'P') if re.search(r'[a-z]', value)]
 
 
-def index_abc(text, url, source, encoding="utf-8"):
+def index_abc(text, url, source, encoding="utf-8", identity_url=None):
     text = text.replace('\r\n', '\n').replace('\r', '\n').lstrip('\ufeff')
     if re.search(r'<(?:!doctype|html|body)\b', text, re.I):
         raise ValueError('HTML returned instead of ABC')
@@ -108,7 +114,8 @@ def index_abc(text, url, source, encoding="utf-8"):
             continue
         x = fields(part, 'X')[0]
         # Ordinal disambiguates collections which repeat X numbers.
-        identity = hashlib.sha256(f'{url}#{ordinal}:{x}'.encode()).hexdigest()[:24]
+        # identity_url keeps IDs stable when a file moves (e.g. JC files now served from the mirror).
+        identity = hashlib.sha256(f'{identity_url or url}#{ordinal}:{x}'.encode()).hexdigest()[:24]
         music = '\n'.join(line.strip() for line in part.splitlines()
                           if line.strip() and not re.match(r'^(?:[XTNSZH]:|%)', line))
         result.append({'id': identity, 'titles': titles, 'key': keys[0],
@@ -120,22 +127,63 @@ def index_abc(text, url, source, encoding="utf-8"):
     return result
 
 
-def build(sources, previous=None, loader=fetch, pause=time.sleep):
+def decode(data, encoding='utf-8'):
+    try:
+        return data.decode(encoding), encoding
+    except UnicodeDecodeError:
+        return data.decode('windows-1252'), 'windows-1252'
+
+
+def jc_relative(url):
+    """Path of a JC file under music/book/, whether linked at JC or on the mirror. None otherwise."""
+    for prefix in (JC_PREFIX, JC_MIRROR_RAW):
+        if url.startswith(prefix):
+            return urllib.parse.unquote(url[len(prefix):])
+    return None
+
+
+def jc_mirror_records(url, source, mirror_dir):
+    """Index the mirrored copy of a JC file, linked on GitHub. None when there is no usable copy."""
+    relative = jc_relative(url)
+    if relative is None or mirror_dir is None:
+        return None
+    path = Path(mirror_dir) / relative
+    if '..' in Path(relative).parts or not path.is_file():
+        return None
+    text, encoding = decode(path.read_bytes(), source.get('encoding', 'utf-8'))
+    try:
+        return index_abc(text, JC_MIRROR_RAW + urllib.parse.quote(relative, safe='/,'), source, encoding,
+                         identity_url=url)
+    except ValueError:
+        return None
+
+
+def build(sources, previous=None, loader=fetch, pause=time.sleep, jc_mirror=None):
     old = (previous or {}).get('tunes', [])
     tunes, reports = [], []
     for source in sources:
         if source.get('frozen'):
-            # Publish the last indexed records unchanged without fetching anything. The JC
-            # manifest lists a few ids twice; copy each id's records only once.
+            # Never fetched. The JC manifest lists a few ids twice; handle each id only once.
             if any(report['id'] == source['id'] for report in reports):
                 continue
-            seen_ids = set()
+            # Files with a copy in the Wayback mirror are re-indexed from it and linked on GitHub;
+            # the rest keep their frozen records.
+            seen_ids, mirrored = set(), set()
+            for url in source.get('files', []):
+                records = jc_mirror_records(url, source, jc_mirror)
+                if records:
+                    mirrored.add(jc_relative(url))
+                    for tune in records:
+                        if tune['id'] not in seen_ids:
+                            seen_ids.add(tune['id'])
+                            tunes.append(tune)
             for tune in old:
-                if tune['source'] == source['id'] and tune['id'] not in seen_ids:
+                if tune['source'] == source['id'] and tune['id'] not in seen_ids \
+                        and jc_relative(tune['url']) not in mirrored:
                     seen_ids.add(tune['id'])
                     tunes.append(tune)
             reports.append({'id': source['id'], 'name': source['name'], 'stale': False, 'failures': [],
-                            'frozen': True})
+                            'frozen': True, 'mirrored_files': len(mirrored)})
             continue
         failures, skipped = [], []
         try:
@@ -150,13 +198,7 @@ def build(sources, previous=None, loader=fetch, pause=time.sleep):
             reports.append({'id': source['id'], 'name': source['name'], 'stale': True, 'failures': [str(error)]})
             continue
         def load_file(url):
-            data = loader(url)
-            try:
-                encoding = source.get('encoding', 'utf-8')
-                text = data.decode(encoding)
-            except UnicodeDecodeError:
-                encoding = 'windows-1252'
-                text = data.decode(encoding)
+            text, encoding = decode(loader(url), source.get('encoding', 'utf-8'))
             return index_abc(text, url, source, encoding)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
@@ -198,7 +240,10 @@ def main():
         sources.extend(dict(source, optional=True, frozen=True)
                        for source in json.loads(discovered.read_text())['sources'])
     previous = json.loads(OUTPUT.read_text()) if OUTPUT.exists() else None
-    catalog = build(sources, previous)
+    mirror = JC_MIRROR_DIR if JC_MIRROR_DIR.is_dir() else None
+    if mirror is None:
+        print(f'::warning::JC mirror not found at {JC_MIRROR_DIR}; JC records stay frozen', flush=True)
+    catalog = build(sources, previous, jc_mirror=mirror)
     payload = json.dumps(catalog, ensure_ascii=False, separators=(',', ':')) + '\n'
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     temporary = OUTPUT.with_suffix('.pending')

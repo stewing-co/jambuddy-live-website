@@ -85,6 +85,27 @@ class IndexTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch('https://trillian.mit.edu/~jc/music/book/Kerr/MM1.abc')
 
+    def test_mirrored_jc_files_link_to_github_with_stable_ids(self):
+        import tempfile
+        from pathlib import Path
+        jc = 'https://trillian.mit.edu/~jc/music/book/'
+        source = {'id': 'jc-kerr', 'name': 'Kerr', 'max_files': 2,
+                  'files': [jc + 'Kerr/MM1.abc', jc + 'Kerr/MM2.abc']}
+        old_abc = 'X:1\nT:Old\nK:D\nABc|\n'
+        previous = {'tunes': index_abc(old_abc, jc + 'Kerr/MM1.abc', source)
+                    + index_abc(old_abc, jc + 'Kerr/MM2.abc', source)}
+        with tempfile.TemporaryDirectory() as mirror:
+            (Path(mirror) / 'Kerr').mkdir()
+            (Path(mirror) / 'Kerr/MM1.abc').write_text('X:1\nT:Mirrored\nK:G\nGAB|\n')
+            out = build([dict(source, frozen=True)], previous, loader=None, jc_mirror=mirror)
+        by_url = {t['url']: t for t in out['tunes']}
+        mirrored = by_url['https://raw.githubusercontent.com/stewing-co/jambuddy-abc/main/sources/jc/Kerr/MM1.abc']
+        self.assertEqual(['Mirrored'], mirrored['titles'])
+        self.assertEqual(previous['tunes'][0]['id'], mirrored['id'])
+        self.assertIn(jc + 'Kerr/MM2.abc', by_url)
+        self.assertEqual(2, len(out['tunes']))
+        self.assertEqual(1, out['sources'][0]['mirrored_files'])
+
 
 if __name__ == '__main__':
     unittest.main()

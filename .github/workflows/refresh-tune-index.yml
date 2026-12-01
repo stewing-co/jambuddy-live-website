@@ -15,6 +15,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      # JC's files are indexed from the Wayback mirror, never from JC's own server.
+      - uses: actions/checkout@v4
+        with:
+          repository: stewing-co/jambuddy-abc
+          path: jambuddy-abc
+          sparse-checkout: sources/jc
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -25,6 +31,8 @@ jobs:
           key: web-abc-${{ github.run_id }}
           restore-keys: web-abc-
       - run: python scripts/tune-index/build.py
+        env:
+          JC_MIRROR_DIR: jambuddy-abc/sources/jc
       - name: Publish refreshed metadata through the website deployment
         run: |
           git add public/tune-index/index.json
