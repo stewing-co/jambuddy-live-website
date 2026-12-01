@@ -55,9 +55,20 @@ class IndexTests(unittest.TestCase):
         self.assertEqual([], report['failures'])
         self.assertEqual(2, len(report['skipped']))
 
-    def test_previously_indexed_file_that_loses_its_tunes_stays_stale(self):
+    def test_file_that_now_has_no_tunes_drops_old_records_without_going_stale(self):
+        source = dict(SOURCE, files=['https://example.org/tunes.abc', 'https://example.org/00_Title.abc'], max_files=2)
+        previous = build([source], loader=lambda _: ABC.encode(), pause=lambda _: None)
+        def loader(url):
+            return (ABC if url.endswith('tunes.abc') else 'X:0\nT:Book title\nK:\n').encode()
+        updated = build([source], previous, loader=loader, pause=lambda _: None)
+        self.assertFalse(updated['sources'][0]['stale'])
+        self.assertEqual({'https://example.org/tunes.abc'}, {t['url'] for t in updated['tunes']})
+
+    def test_dead_link_that_had_tunes_keeps_them_and_stays_stale(self):
         previous = build([SOURCE], loader=lambda _: ABC.encode(), pause=lambda _: None)
-        updated = build([SOURCE], previous, loader=lambda _: b'X:1\nT:Empty\n', pause=lambda _: None)
+        def gone(url):
+            raise urllib.error.HTTPError(url, 404, 'Not Found', {}, io.BytesIO())
+        updated = build([SOURCE], previous, loader=gone, pause=lambda _: None)
         self.assertTrue(updated['sources'][0]['stale'])
         self.assertEqual(previous['tunes'], updated['tunes'])
 

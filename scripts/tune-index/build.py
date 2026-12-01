@@ -147,13 +147,16 @@ def build(sources, previous=None, loader=fetch, pause=time.sleep):
                 url = futures[future]
                 try:
                     tunes.extend(future.result())
+                except NoTunes as error:
+                    # The file downloaded and is ABC, not an error page, but holds no tunes (title or
+                    # contents page, fragment). That is the source's real answer, so drop any earlier
+                    # records for it rather than keeping them and flagging the source stale forever.
+                    skipped.append(url + ': ' + str(error))
                 except Exception as error:
                     retained = [tune for tune in old if tune['source'] == source['id'] and tune['url'] == url]
                     tunes.extend(retained)
-                    gone = isinstance(error, urllib.error.HTTPError) and error.code in GONE
-                    if not retained and (isinstance(error, NoTunes) or gone):
-                        # Nothing was ever indexed from this file, so no data is stale: it is a
-                        # title/contents page or a dead link. Report it without flagging the source.
+                    if not retained and isinstance(error, urllib.error.HTTPError) and error.code in GONE:
+                        # A dead link that never had tunes: nothing is stale, so don't flag the source.
                         skipped.append(url + ': ' + str(error))
                     else:
                         failures.append(url + ': ' + str(error))
