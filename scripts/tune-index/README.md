@@ -29,22 +29,21 @@ loading uncached notation still requires the original source to be available.
 
 Tests: `python3 -m unittest discover -s scripts/tune-index -p 'test_*.py'`.
 
-## JC archive discovery
+## JC archive (frozen)
 
-`python3 scripts/tune-index/discover_jc.py` traverses JC's public `coll.cgi`
-collection-listing API under `/music/book/`. It records discovered bulk ABC URLs
-in `jc-sources.json`; the build reads those alongside manually configured sources.
-The title-search CGI currently returns no matches for known tunes, and its old
-index directory is inaccessible, so neither is a viable bulk export endpoint.
+The weekly job no longer contacts JC's archive at trillian.mit.edu. It is one person's
+server, and re-downloading ~1,500 files every week was a real load on it. `build.py`
+refuses that host outright and republishes the JC records already in `index.json`
+unchanged (sources from `jc-sources.json` are marked `frozen`), so JC tunes stay
+searchable without any requests.
 
-Discovery is bounded to five directory levels and 1,000 directories. It prioritizes
-ABC files at least 6 KB long, which include full tunebooks, instead of requesting
-tens of thousands of duplicate single-tune exports. The discovery report records
-unvisited directories and failures. This is expanded coverage, not a claim to have
-replicated JC's complete historic index. Previously discovered files are retained
-when directory discovery is incomplete. Failed file refreshes retain prior records.
+`discover_jc.py` and `jc-sources.json` are kept only as the record of what was
+indexed; the workflow does not run discovery. Don't re-enable it. To refresh or add
+JC material, recover it from the Wayback Machine into the `stewing-co/jambuddy-abc`
+mirror (`scripts/mirror_wayback.py` there) and index it from GitHub instead.
 
-Fetches use three workers, paced request starts, and a six-day local HTTP cache.
-The weekly workflow caches downloads, refreshes discovery, rebuilds metadata,
-and publishes both the index and discovery manifest. Android streams the larger
-JSON index and accepts original ABC downloads from trillian.mit.edu as well.
+Note that index records still link to trillian.mit.edu, so Android imports of JC tunes
+download from that server one file at a time when a user opens a tune.
+
+Other sources use three workers, paced request starts, retries for transient errors,
+and a six-day local HTTP cache.

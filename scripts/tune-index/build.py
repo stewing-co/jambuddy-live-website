@@ -18,6 +18,9 @@ MAX_BYTES = 8_000_000
 CACHE = ROOT / 'scripts/tune-index/.cache'
 FETCH_LOCK = threading.Lock()
 LAST_FETCH = 0.0
+# Hosts this job never contacts. JC's archive is a one-person server; its records are frozen
+# from the last successful crawl (see README) rather than re-downloaded every week.
+BLOCKED_HOSTS = {'trillian.mit.edu'}
 # HTTP statuses that mean the file is gone, not temporarily unavailable.
 GONE = {403, 404, 410}
 
@@ -38,6 +41,8 @@ class Links(HTMLParser):
 
 def fetch(url):
     global LAST_FETCH
+    if urllib.parse.urlsplit(url).hostname in BLOCKED_HOSTS:
+        raise ValueError(f'Not contacting {urllib.parse.urlsplit(url).hostname}')
     cache = CACHE / hashlib.sha256(url.encode()).hexdigest()
     if cache.exists() and time.time() - cache.stat().st_mtime < 6 * 86400:
         return cache.read_bytes()
@@ -119,6 +124,19 @@ def build(sources, previous=None, loader=fetch, pause=time.sleep):
     old = (previous or {}).get('tunes', [])
     tunes, reports = [], []
     for source in sources:
+        if source.get('frozen'):
+            # Publish the last indexed records unchanged without fetching anything. The JC
+            # manifest lists a few ids twice; copy each id's records only once.
+            if any(report['id'] == source['id'] for report in reports):
+                continue
+            seen_ids = set()
+            for tune in old:
+                if tune['source'] == source['id'] and tune['id'] not in seen_ids:
+                    seen_ids.add(tune['id'])
+                    tunes.append(tune)
+            reports.append({'id': source['id'], 'name': source['name'], 'stale': False, 'failures': [],
+                            'frozen': True})
+            continue
         failures, skipped = [], []
         try:
             urls = source.get('files') or discover(source['page'], loader(source['page']).decode('utf-8', errors='replace'))
@@ -176,7 +194,9 @@ def main():
     sources = json.loads((ROOT / 'scripts/tune-index/sources.json').read_text())['sources']
     discovered = ROOT / 'scripts/tune-index/jc-sources.json'
     if discovered.exists():
-        sources.extend(dict(source, optional=True) for source in json.loads(discovered.read_text())['sources'])
+        # JC's archive is no longer crawled: keep its last indexed records as they are.
+        sources.extend(dict(source, optional=True, frozen=True)
+                       for source in json.loads(discovered.read_text())['sources'])
     previous = json.loads(OUTPUT.read_text()) if OUTPUT.exists() else None
     catalog = build(sources, previous)
     payload = json.dumps(catalog, ensure_ascii=False, separators=(',', ':')) + '\n'

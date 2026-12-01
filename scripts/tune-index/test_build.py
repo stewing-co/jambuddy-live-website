@@ -72,6 +72,19 @@ class IndexTests(unittest.TestCase):
         self.assertTrue(updated['sources'][0]['stale'])
         self.assertEqual(previous['tunes'], updated['tunes'])
 
+    def test_frozen_source_keeps_records_without_fetching(self):
+        previous = build([SOURCE], loader=lambda _: ABC.encode(), pause=lambda _: None)
+        def no_fetch(url):
+            raise AssertionError('frozen source fetched ' + url)
+        updated = build([dict(SOURCE, frozen=True)], previous, loader=no_fetch, pause=lambda _: None)
+        self.assertEqual(previous['tunes'], updated['tunes'])
+        self.assertFalse(updated['sources'][0]['stale'])
+
+    def test_never_contacts_jc_archive(self):
+        from build import fetch
+        with self.assertRaises(ValueError):
+            fetch('https://trillian.mit.edu/~jc/music/book/Kerr/MM1.abc')
+
 
 if __name__ == '__main__':
     unittest.main()
