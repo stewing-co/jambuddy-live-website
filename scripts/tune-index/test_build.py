@@ -1,5 +1,7 @@
+import io
 import unittest
-from build import build, discover, index_abc
+import urllib.error
+from build import build, discover, fields, index_abc
 
 SOURCE = {'id': 'test', 'name': 'Test', 'files': ['https://example.org/tunes.abc'], 'max_files': 1}
 ABC = '% collection\nM:4/4\nX:1\nT:First\nT:Alias\nK:D\nABcd|\n\nX:1\nT:Second\nK:G\nGABc|\n'
@@ -30,6 +32,34 @@ class IndexTests(unittest.TestCase):
             index_abc('<html>home server</html>', SOURCE['files'][0], SOURCE)
         with self.assertRaises(RuntimeError):
             build([SOURCE], loader=lambda _: b'<html>Error</html>', pause=lambda _: None)
+
+    def test_set_files_use_part_titles_when_tunes_lack_t_fields(self):
+        text = ('X: 0\nT: Blackberry Steamboat\nK:\n\n\nX: 20\nP: Blackberry Quadrille\nM: 6/8\nK: D\n|:a2a ba^g:|\n\n'
+                'X: 21\nP: AABB\nK: A\nABc|\n')
+        tunes = index_abc(text, SOURCE['files'][0], SOURCE)
+        self.assertEqual([['Blackberry Quadrille']], [t['titles'] for t in tunes])
+
+    def test_empty_field_does_not_take_the_next_line(self):
+        self.assertEqual([], fields('T:\nK: D\n', 'T'))
+        self.assertEqual(['D'], fields('T:\nK: D\n', 'K'))
+
+    def test_title_pages_and_dead_links_are_skipped_not_stale(self):
+        source = dict(SOURCE, files=['https://example.org/tunes.abc', 'https://example.org/000_Title.abc',
+                                     'https://example.org/gone.abc'], max_files=3)
+        def loader(url):
+            if url.endswith('gone.abc'):
+                raise urllib.error.HTTPError(url, 404, 'Not Found', {}, io.BytesIO())
+            return (ABC if url.endswith('tunes.abc') else 'X:1\nT:Book title\n').encode()
+        report = build([source], loader=loader, pause=lambda _: None)['sources'][0]
+        self.assertFalse(report['stale'])
+        self.assertEqual([], report['failures'])
+        self.assertEqual(2, len(report['skipped']))
+
+    def test_previously_indexed_file_that_loses_its_tunes_stays_stale(self):
+        previous = build([SOURCE], loader=lambda _: ABC.encode(), pause=lambda _: None)
+        updated = build([SOURCE], previous, loader=lambda _: b'X:1\nT:Empty\n', pause=lambda _: None)
+        self.assertTrue(updated['sources'][0]['stale'])
+        self.assertEqual(previous['tunes'], updated['tunes'])
 
 
 if __name__ == '__main__':

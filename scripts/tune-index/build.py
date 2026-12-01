@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -17,6 +18,12 @@ MAX_BYTES = 8_000_000
 CACHE = ROOT / 'scripts/tune-index/.cache'
 FETCH_LOCK = threading.Lock()
 LAST_FETCH = 0.0
+# HTTP statuses that mean the file is gone, not temporarily unavailable.
+GONE = {403, 404, 410}
+
+
+class NoTunes(ValueError):
+    """A readable ABC file that contains no indexable tunes (title page, contents, fragment)."""
 
 
 class Links(HTMLParser):
@@ -40,10 +47,22 @@ def fetch(url):
     if urllib.parse.urlsplit(url).scheme != 'https':
         raise ValueError('Only HTTPS sources are supported')
     request = urllib.request.Request(url, headers={'User-Agent': 'JamBuddyTuneIndex/1.0 (+https://jambuddy.live)'})
-    with urllib.request.urlopen(request, timeout=25) as response:
-        if urllib.parse.urlsplit(response.url).scheme != 'https':
-            raise ValueError('Insecure redirect')
-        data = response.read(MAX_BYTES + 1)
+    # Retry transient network errors (e.g. intermittent "Network is unreachable" on CI runners)
+    # and server-side 429/5xx responses; other HTTP errors fail immediately.
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                if urllib.parse.urlsplit(response.url).scheme != 'https':
+                    raise ValueError('Insecure redirect')
+                data = response.read(MAX_BYTES + 1)
+            break
+        except urllib.error.HTTPError as error:
+            if attempt == 2 or not (error.code == 429 or error.code >= 500):
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 2:
+                raise
+        time.sleep(5 * (attempt + 1))
     if len(data) > MAX_BYTES:
         raise ValueError('Source exceeds size limit')
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -62,7 +81,14 @@ def discover(page, html):
 
 
 def fields(text, key):
-    return [value.strip() for value in re.findall(r'^' + key + r':\s*([^\r\n]+)', text, re.M)]
+    # [ \t]* rather than \s*: an empty field must not swallow the following line.
+    return [value.strip() for value in re.findall(r'^' + key + r':[ \t]*(\S[^\r\n]*)', text, re.M)]
+
+
+def part_titles(part):
+    # Set files (e.g. JC's NEFR and Barnes books) title each tune with P: instead of T:.
+    # Plain part sequences such as "AABB" or "A2B2" have no lowercase letters.
+    return [value for value in fields(part, 'P') if re.search(r'[a-z]', value)]
 
 
 def index_abc(text, url, source, encoding="utf-8"):
@@ -71,7 +97,7 @@ def index_abc(text, url, source, encoding="utf-8"):
         raise ValueError('HTML returned instead of ABC')
     result = []
     for ordinal, part in enumerate(re.split(r'(?m)(?=^X:\s*\S)', text)[1:]):
-        titles = list(dict.fromkeys(fields(part, 'T')))
+        titles = list(dict.fromkeys(fields(part, 'T') or part_titles(part)))
         keys = fields(part, 'K')
         if not titles or not keys:
             continue
@@ -85,7 +111,7 @@ def index_abc(text, url, source, encoding="utf-8"):
                        'x': x, 'ordinal': ordinal, 'source': source['id'], 'encoding': encoding,
                        'setting': hashlib.sha256(music.encode()).hexdigest()[:24]})
     if not result:
-        raise ValueError('No valid ABC tunes found')
+        raise NoTunes('No valid ABC tunes found')
     return result
 
 
@@ -93,7 +119,7 @@ def build(sources, previous=None, loader=fetch, pause=time.sleep):
     old = (previous or {}).get('tunes', [])
     tunes, reports = [], []
     for source in sources:
-        failures = []
+        failures, skipped = [], []
         try:
             urls = source.get('files') or discover(source['page'], loader(source['page']).decode('utf-8', errors='replace'))
             if not urls or len(urls) > source['max_files']:
@@ -124,11 +150,20 @@ def build(sources, previous=None, loader=fetch, pause=time.sleep):
                 except Exception as error:
                     retained = [tune for tune in old if tune['source'] == source['id'] and tune['url'] == url]
                     tunes.extend(retained)
-                    failures.append(url + ': ' + str(error))
-        print(f"{source['id']}: {len(tunes)} total settings, {len(failures)} failed files", flush=True)
+                    gone = isinstance(error, urllib.error.HTTPError) and error.code in GONE
+                    if not retained and (isinstance(error, NoTunes) or gone):
+                        # Nothing was ever indexed from this file, so no data is stale: it is a
+                        # title/contents page or a dead link. Report it without flagging the source.
+                        skipped.append(url + ': ' + str(error))
+                    else:
+                        failures.append(url + ': ' + str(error))
+        print(f"{source['id']}: {len(tunes)} total settings, {len(failures)} failed files, {len(skipped)} skipped", flush=True)
         if not source.get('optional') and not any(tune['source'] == source['id'] for tune in tunes):
             raise RuntimeError(f"No tunes available for {source['id']}")
-        reports.append({'id': source['id'], 'name': source['name'], 'stale': bool(failures), 'failures': failures})
+        report = {'id': source['id'], 'name': source['name'], 'stale': bool(failures), 'failures': failures}
+        if skipped:
+            report['skipped'] = sorted(skipped)
+        reports.append(report)
     if not tunes:
         raise ValueError('Refusing to publish an empty index')
     return {'version': 1, 'sources': reports, 'tunes': sorted(tunes, key=lambda tune: tune['id'])}
@@ -148,7 +183,8 @@ def main():
     temporary.replace(OUTPUT)
     print(f"Indexed {len(catalog['tunes'])} web settings from {len(catalog['sources'])} collections")
     for source in catalog['sources']:
-        print(source['id'], 'stale' if source['stale'] else 'current', len(source['failures']), 'failed files')
+        print(source['id'], 'stale' if source['stale'] else 'current', len(source['failures']), 'failed files',
+              len(source.get('skipped', [])), 'skipped')
 
 
 if __name__ == '__main__':
