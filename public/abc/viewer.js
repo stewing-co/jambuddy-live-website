@@ -123,8 +123,197 @@
     }
   }
 
+  // --- Harmony (high / low) ---------------------------------------------
+  // Rewrites every melody note as a harmony note. When the tune has chord
+  // symbols, a melody note that is a chord tone moves to the next chord tone
+  // above (high) or below (low) — the usual bluegrass/old-time harmony part.
+  // Notes outside the chord, and tunes without chords, use the diatonic third
+  // above or below in the tune's key.
+  const HARMONY_LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+  const HARMONY_NATURAL_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const HARMONY_LETTER_FIFTHS = { F: -1, C: 0, G: 1, D: 2, A: 3, E: 4, B: 5 };
+  const HARMONY_MODE_OFFSETS = { maj: 0, ion: 0, mix: -1, dor: -2, m: -3, min: -3, aeo: -3, phr: -4, lyd: 1, loc: -5 };
+
+  function harmonyKeyAccidentals(keyField) {
+    // Returns { letter: semitone offset } for a K: field value.
+    const acc = { C: 0, D: 0, E: 0, F: 0, G: 0, A: 0, B: 0 };
+    const body = String(keyField || '').replace(/%.*$/, '').replace(/\b\w+\s*=\s*\S+/g, ' ').trim();
+    const m = body.match(/^([A-G])([#b]?)\s*([A-Za-z]*)/);
+    if (m) {
+      let fifths = HARMONY_LETTER_FIFTHS[m[1]] + (m[2] === '#' ? 7 : m[2] === 'b' ? -7 : 0);
+      const mode = (m[3] || '').toLowerCase();
+      const modeKey = mode === '' ? 'maj' : (mode === 'm' ? 'm' : mode.slice(0, 3));
+      fifths += HARMONY_MODE_OFFSETS[modeKey] ?? 0;
+      fifths = Math.max(-7, Math.min(7, fifths));
+      if (fifths > 0) 'FCGDAEB'.slice(0, fifths).split('').forEach(l => { acc[l] = 1; });
+      if (fifths < 0) 'BEADGCF'.slice(0, -fifths).split('').forEach(l => { acc[l] = -1; });
+    }
+    // Explicit accidentals, e.g. "K:D exp ^f _b" or "K:Ador ^c".
+    const explicit = body.slice(m ? m[0].length : 0).match(/(\^\^|__|\^|_|=)([A-Ga-g])/g) || [];
+    explicit.forEach(tok => {
+      const letter = tok.slice(-1).toUpperCase();
+      const sign = tok.slice(0, -1);
+      acc[letter] = sign === '^^' ? 2 : sign === '^' ? 1 : sign === '__' ? -2 : sign === '_' ? -1 : 0;
+    });
+    return acc;
+  }
+
+  function harmonyParseChord(text) {
+    // Returns [{ letterIdx, pc }] for the triad of a chord symbol, or null.
+    const s = String(text || '').trim().replace(/^\(|\)$/g, '');
+    const m = s.match(/^([A-G])([#b♯♭]?)(.*)$/);
+    if (!m) return null;
+    const rootIdx = HARMONY_LETTERS.indexOf(m[1]);
+    const rootPc = (HARMONY_NATURAL_PC[m[1]] + (/[#♯]/.test(m[2]) ? 1 : /[b♭]/.test(m[2]) ? -1 : 0) + 12) % 12;
+    const q = m[3].split('/')[0];
+    let third = 4, fifth = 7, thirdSteps = 2;
+    if (/^(dim|°|o(?![a-z]))/.test(q)) { third = 3; fifth = 6; }
+    else if (/^(aug|\+)/.test(q)) { fifth = 8; }
+    else if (/^(m(?!aj)|min|-)/.test(q)) { third = 3; }
+    if (/sus2/.test(q)) { third = 2; thirdSteps = 1; }
+    else if (/sus/.test(q)) { third = 5; thirdSteps = 3; }
+    const tones = [{ steps: 0, semis: 0 }, { steps: thirdSteps, semis: third }, { steps: 4, semis: fifth }];
+    if (/^5$/.test(q)) tones.splice(1, 1);
+    return tones.map(t => ({ letterIdx: (rootIdx + t.steps) % 7, pc: (rootPc + t.semis) % 12 }));
+  }
+
+  function applyHarmony(abcText, mode) {
+    if (mode !== 'high' && mode !== 'low') return abcText;
+    if (!abcText || typeof abcText !== 'string') return abcText;
+    try {
+      const up = mode === 'high';
+      let keyAcc = harmonyKeyAccidentals('C');
+      let inBody = false;
+      let titled = false;
+      let chord = null;
+      let inBar = {};   // melody accidentals within the bar, by "Letter+octave"
+      let outBar = {};  // accidentals already written in the harmony bar
+      const resetBar = () => { inBar = {}; outBar = {}; };
+
+      const noteMidi = (letterIdx, octave, accidental) =>
+        60 + octave * 12 + HARMONY_NATURAL_PC[HARMONY_LETTERS[letterIdx]] + accidental;
+
+      const spell = (letterIdx, octave, accidental) => {
+        const letter = HARMONY_LETTERS[letterIdx];
+        const keyA = keyAcc[letter];
+        const id = letter + octave;
+        const current = Object.prototype.hasOwnProperty.call(outBar, id) ? outBar[id] : keyA;
+        let prefix = '';
+        if (current !== accidental) {
+          prefix = accidental === 2 ? '^^' : accidental === 1 ? '^' : accidental === -1 ? '_' : accidental === -2 ? '__' : '=';
+          outBar[id] = accidental;
+        }
+        const name = octave >= 1 ? letter.toLowerCase() + "'".repeat(octave - 1) : letter + ','.repeat(-octave);
+        return prefix + name;
+      };
+
+      const harmonize = (letterIdx, octave, accidental) => {
+        const midi = noteMidi(letterIdx, octave, accidental);
+        const pc = ((midi % 12) + 12) % 12;
+        if (chord && chord.some(t => t.pc === pc)) {
+          // Chord tone: move to the neighbouring chord tone above/below.
+          let best = null;
+          chord.forEach(t => {
+            for (let o = octave - 2; o <= octave + 2; o++) {
+              const natural = noteMidi(t.letterIdx, o, 0);
+              let acc = t.pc - (((natural % 12) + 12) % 12);
+              if (acc > 6) acc -= 12;
+              if (acc < -6) acc += 12;
+              const cand = natural + acc;
+              const ok = up ? cand > midi : cand < midi;
+              if (!ok) continue;
+              if (!best || (up ? cand < best.midi : cand > best.midi)) best = { midi: cand, letterIdx: t.letterIdx, octave: o, acc };
+            }
+          });
+          if (best && Math.abs(best.acc) <= 2) return spell(best.letterIdx, best.octave, best.acc);
+        }
+        // Diatonic third in the key.
+        let idx = letterIdx + (up ? 2 : -2);
+        let oct = octave;
+        if (idx > 6) { idx -= 7; oct += 1; }
+        if (idx < 0) { idx += 7; oct -= 1; }
+        return spell(idx, oct, keyAcc[HARMONY_LETTERS[idx]]);
+      };
+
+      const processBodyLine = (line) => {
+        let out = '';
+        let i = 0;
+        while (i < line.length) {
+          const ch = line[i];
+          if (ch === '%') { out += line.slice(i); break; }
+          if (ch === '"') {
+            const end = line.indexOf('"', i + 1);
+            const content = end < 0 ? line.slice(i + 1) : line.slice(i + 1, end);
+            if (!/^[\^_<>@]/.test(content)) chord = harmonyParseChord(content);
+            out += end < 0 ? line.slice(i) : line.slice(i, end + 1);
+            i = end < 0 ? line.length : end + 1;
+            continue;
+          }
+          if (ch === '!' || ch === '+') {
+            const end = line.indexOf(ch, i + 1);
+            if (end > i) { out += line.slice(i, end + 1); i = end + 1; continue; }
+          }
+          if (ch === '[' && /^\[[A-Za-z]:/.test(line.slice(i))) {
+            const end = line.indexOf(']', i);
+            const field = end < 0 ? line.slice(i) : line.slice(i, end + 1);
+            if (/^\[K:/.test(field)) { keyAcc = harmonyKeyAccidentals(field.slice(3, -1)); resetBar(); }
+            out += field;
+            i = end < 0 ? line.length : end + 1;
+            continue;
+          }
+          if (ch === '|' || ch === ':' || (ch === '[' && /^\[[|\d]/.test(line.slice(i)))) {
+            resetBar();
+            out += ch; i++;
+            continue;
+          }
+          const nm = line.slice(i).match(/^(\^\^|__|\^|_|=)?([A-Ga-g])([',]*)/);
+          if (nm) {
+            const letter = nm[2].toUpperCase();
+            const letterIdx = HARMONY_LETTERS.indexOf(letter);
+            let octave = nm[2] === letter ? 0 : 1;
+            for (const c of nm[3]) octave += c === "'" ? 1 : -1;
+            const id = letter + octave;
+            let accidental;
+            if (nm[1]) {
+              accidental = nm[1] === '^^' ? 2 : nm[1] === '^' ? 1 : nm[1] === '__' ? -2 : nm[1] === '_' ? -1 : 0;
+              inBar[id] = accidental;
+            } else {
+              accidental = Object.prototype.hasOwnProperty.call(inBar, id) ? inBar[id] : keyAcc[letter];
+            }
+            out += harmonize(letterIdx, octave, accidental);
+            i += nm[0].length;
+            continue;
+          }
+          out += ch; i++;
+        }
+        return out;
+      };
+
+      return abcText.split('\n').map(line => {
+        const trimmed = line.trimStart();
+        const field = trimmed.match(/^([A-Za-z+]):(.*)$/);
+        if (field) {
+          const tag = field[1];
+          if (tag === 'X') { inBody = false; titled = false; chord = null; keyAcc = harmonyKeyAccidentals('C'); resetBar(); }
+          if (tag === 'K') { keyAcc = harmonyKeyAccidentals(field[2]); inBody = true; resetBar(); }
+          if (tag === 'T' && !inBody && !titled) {
+            titled = true;
+            return line + (up ? ' (high harmony)' : ' (low harmony)');
+          }
+          return line;
+        }
+        if (!inBody || /^%/.test(trimmed) || trimmed === '') return line;
+        return processBodyLine(line);
+      }).join('\n');
+    } catch (error) {
+      console.warn('ABCViewer: applyHarmony failed', error);
+      return abcText;
+    }
+  }
+
   const Viewer = {
     state: {
+      harmony: 'none', // none|high|low
       vt: 0,
       octaveShift: 0,
       minOctaveShift: -2,
@@ -712,6 +901,23 @@
       if (down) down.addEventListener('click', () => { this.state.vt--; if (transposeInfo) transposeInfo.textContent = this.state.vt + ' st'; this.render(); });
       if (up) up.addEventListener('click', () => { this.state.vt++; if (transposeInfo) transposeInfo.textContent = this.state.vt + ' st'; this.render(); });
       if (renderBtn) renderBtn.addEventListener('click', () => this.render());
+
+      // High / low harmony toggles: clicking the active one returns to the melody.
+      const harmonyBtns = { high: q('harmonyHigh'), low: q('harmonyLow') };
+      const syncHarmonyButtons = () => {
+        Object.entries(harmonyBtns).forEach(([mode, btn]) => {
+          if (btn) btn.setAttribute('aria-pressed', String(this.state.harmony === mode));
+        });
+      };
+      Object.entries(harmonyBtns).forEach(([mode, btn]) => {
+        if (!btn) return;
+        btn.addEventListener('click', () => {
+          this.state.harmony = this.state.harmony === mode ? 'none' : mode;
+          syncHarmonyButtons();
+          this.render();
+        });
+      });
+      syncHarmonyButtons();
 
       const setOctaveShift = (value, { userInitiated = false, skipRender = false } = {}) => {
         const numeric = Number(value);
@@ -2486,7 +2692,7 @@
         }
         const raw = input.value || 'X:1\nT:Example\nM:4/4\nL:1/8\nK:C\nCDEF GABc|';
         const norm = this.ensureKeyHeader(this.normalizeAbc(raw));
-        const filtered = this.filterHeaders(norm);
+        const filtered = applyHarmony(this.filterHeaders(norm), this.state.harmony);
         const clefMode = normalizeClefMode(this.state.clef);
         const clefAdjusted = applyClefOverride(filtered, clefMode);
         const playbackFiltered = forPlayback ? this.filterAbcForPlaybackMode(clefAdjusted) : clefAdjusted;
@@ -2956,7 +3162,7 @@
 
       const raw = this.getActiveAbcText() || '';
       const normalized = this.ensureKeyHeader(this.normalizeAbc(raw));
-      const filtered = this.filterHeaders(normalized);
+      const filtered = applyHarmony(this.filterHeaders(normalized), this.state.harmony);
       const hasTab = this.state.layer && this.state.layer !== 'none';
       const tabSpec = hasTab ? this.instruments[this.state.layer] : null;
       // Mirror the on-screen pipeline so print matches the displayed clef.

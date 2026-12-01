@@ -96,6 +96,14 @@ const pickerNamesPage = ABC_COLLECTIONS.some((c) => collectionHref(c.slug) === s
                   <span id="repeatToggleIcon" class="flex items-center"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg></span>
                   <span class="text-xs font-semibold">Loop</span>
                 </button>
+                <button id="harmonyHigh" class="rounded bg-gray-700 px-2.5 py-2 text-white hover:bg-gray-600 aria-pressed:bg-purple-600 aria-pressed:hover:bg-purple-500 flex items-center gap-1.5" aria-pressed="false" title="Show the high harmony part" aria-label="Show high harmony" type="button">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"></polyline></svg>
+                  <span class="text-xs font-semibold">High harmony</span>
+                </button>
+                <button id="harmonyLow" class="rounded bg-gray-700 px-2.5 py-2 text-white hover:bg-gray-600 aria-pressed:bg-purple-600 aria-pressed:hover:bg-purple-500 flex items-center gap-1.5" aria-pressed="false" title="Show the low harmony part" aria-label="Show low harmony" type="button">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  <span class="text-xs font-semibold">Low harmony</span>
+                </button>
                 <button data-print-trigger class="rounded bg-gray-700 px-2.5 py-2 text-white hover:bg-gray-600 flex items-center gap-1.5" title="Print tune" aria-label="Print tune" type="button">
                   <span aria-hidden="true">🖨️</span>
                   <span class="text-xs font-semibold">Print</span>
